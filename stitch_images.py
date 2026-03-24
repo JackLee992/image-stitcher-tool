@@ -673,7 +673,7 @@ class StitcherApp:
 
         hint_frame = ttk.Frame(controls)
         hint_frame.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        ttk.Label(hint_frame, text="可把图片拖到桌面快捷方式或 bat 启动器上直接打开。", foreground="#4b5563").grid(row=0, column=0, sticky="w")
+        ttk.Label(hint_frame, text="也可以把图片拖到启动脚本上直接打开。", foreground="#4b5563").grid(row=0, column=0, sticky="w")
 
         actions = ttk.Frame(sidebar, padding=(0, 10, 0, 10))
         actions.grid(row=1, column=0, sticky="ew")
@@ -1214,7 +1214,7 @@ class StitcherApp:
             self.canvas.create_text(
                 canvas_width // 2,
                 canvas_height // 2,
-                text="点击“添加图片”\n或把图片拖到桌面快捷方式 / bat 启动器上打开",
+                text="点击“添加图片”\n或把图片拖进窗口 / 拖到启动脚本上打开",
                 fill="#d1d5db",
                 font=("Segoe UI", 16, "bold"),
             )

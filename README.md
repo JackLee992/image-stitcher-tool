@@ -1,67 +1,94 @@
-# 图片拼接工具
+# Image Stitcher Tool
 
-支持图形化拼接和命令行导出。
+A Windows desktop image stitcher with an interactive GUI.
 
-## 图形界面功能
+It supports quick collage building, flow/grid layouts, manual free placement, wallpaper ratio presets, project save/load, and one-click wallpaper export.
 
-双击 `launch_image_stitcher.bat` 或桌面快捷方式后可进入 GUI 编辑器，支持：
+## Features
 
-- 添加多张图片后实时预览
-- 直接把图片拖进已经打开的窗口导入
-- 把图片拖到桌面快捷方式或 `launch_image_stitcher.bat` 上直接打开
-- `horizontal` 横向拼接
-- `vertical` 纵向拼接
-- `flow` 瀑布流布局
-- `grid` 网格 / 九宫格布局
-- `free` 自由拼接
-- 在画布上拖动图片调整顺序或位置
-- 每张图片单独设置缩放比例
-- 每张图片单独设置左/上/右/下裁剪百分比
-- 保存项目和加载项目，继续上次编辑
-- 壁纸模式：固定常见宽高比并自动补背景留白
-- 自动检测当前设备主屏分辨率并推荐最合适的壁纸比例
-- 一键导出并设置为 Windows 桌面壁纸
-- 设置图片间距、画布留白、背景色
-- 导出为 JPG、PNG、WebP
+- Drag images into the open window
+- Horizontal, vertical, flow, grid, and free layouts
+- Waterfall-style flow layout with auto multi-column balancing
+- Manual flow card sizing: normal / large / extra large
+- Per-image scale and crop controls
+- Project save/load with `.stitch.json`
+- Wallpaper presets for common desktop, ultrawide, and phone ratios
+- Detect current screen ratio and recommend a wallpaper preset
+- Export and set as Windows desktop wallpaper
+- Preserve image clarity by avoiding unnecessary downscaling in export
 
-### 交互说明
+## Wallpaper Presets
 
-- 横向模式：拖动图片会按左右位置自动调整顺序
-- 纵向模式：拖动图片会按上下位置自动调整顺序
-- 流式模式：图片会自动补到当前最短的一列，效果更接近 App 瀑布流
-- 流式模式下横屏图片会优先跨两列显示，更接近内容流里“大卡片”的感觉
-- 也可以在单图设置里手动指定某张图跨几列，`0` 表示自动判断
-- 也提供更直观的预设按钮：`自动 / 正常 / 大卡 / 超大卡`
-- 网格模式：按列数自动排成多行网格，`3` 列时接近微信九宫格
-- 自由模式：拖动图片会直接改变画布中的摆放位置
-- 右侧画布是预览，左侧列表可上移、下移、删除
-- 单图设置里的裁剪百分比会直接裁掉四边后再参与排版
-- 现在支持把图片直接拖进已打开窗口；拖到快捷方式或 `bat` 启动器也仍然可用
-- 项目文件扩展名是 `.stitch.json`，会保存图片路径、顺序、模式、列数、裁剪、缩放和自由摆放坐标
-- 导出默认不会把单图压缩到低于当前原始分辨率；如果列数很多，最终导出画布会自动变大以保清晰度
-- 壁纸模式支持：普通屏 `16:9`、办公屏 `16:10`、带鱼屏 `21:9`、超级带鱼 `32:9`、手机竖屏 `9:16`、全面屏 `19.5:9 / 20:9`
-- 壁纸模式会优先匹配当前设备主屏比例，你也可以手动切换
+- `desktop_16_9`
+- `desktop_16_10`
+- `ultrawide_21_9`
+- `superwide_32_9`
+- `phone_9_16`
+- `phone_19_5_9`
+- `phone_20_9`
 
-## 命令行用法
+## Quick Start
+
+### GUI
+
+Run:
+
+```powershell
+python .\stitch_images.py --gui
+```
+
+Or double-click:
+
+```text
+launch_image_stitcher.bat
+```
+
+### CLI
+
+Basic horizontal stitch:
 
 ```powershell
 python .\stitch_images.py 1.jpg 2.jpg 3.jpg -o merged.jpg --mode horizontal
 ```
 
-也可以竖向导出：
+Grid layout:
 
 ```powershell
-python .\stitch_images.py 1.jpg 2.jpg 3.jpg -o merged.jpg --mode vertical --width 1080
+python .\stitch_images.py 1.jpg 2.jpg 3.jpg -o grid.jpg --mode grid --columns 3
 ```
 
-常用参数：
+Wallpaper export:
+
+```powershell
+python .\stitch_images.py 1.jpg 2.jpg -o wallpaper.jpg --mode flow --columns 2 --wallpaper ultrawide_21_9
+```
+
+## Main Options
 
 - `--mode` `horizontal` / `vertical` / `flow` / `grid` / `free`
-- `--height` 横向模式统一高度
-- `--width` 纵向模式统一宽度
-- `--gap` 图片之间的间距
-- `--padding` 画布四周留白
-- `--wallpaper` 壁纸比例预设，例如 `desktop_16_9` / `ultrawide_21_9` / `phone_9_16`
-- `--bg` 背景色
-- `--quality` JPG/WebP 输出质量
-- `--gui` 即使传了图片也强制打开图形界面
+- `--height` target height for horizontal mode
+- `--width` target width for vertical / flow / grid modes
+- `--columns` number of columns for flow / grid
+- `--gap` gap between images
+- `--padding` canvas padding
+- `--wallpaper` wallpaper ratio preset
+- `--bg` background color
+- `--quality` JPG/WebP output quality
+- `--gui` force GUI mode
+
+## Project Files
+
+Project files use the `.stitch.json` extension and store:
+
+- image paths and order
+- layout mode
+- wallpaper preset
+- columns, gap, padding
+- per-image crop, scale, and flow span
+- free layout coordinates
+
+## Notes
+
+- The tool is designed for Windows desktop usage.
+- Wallpaper setting currently uses the Windows desktop wallpaper API.
+- Export prefers keeping image resolution over forcing a smaller target canvas.
