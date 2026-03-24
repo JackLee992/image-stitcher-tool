@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,16 @@ SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif"
 RESAMPLING = getattr(Image, "Resampling", Image).LANCZOS
 LAYOUT_MODES = ("horizontal", "vertical", "flow", "grid", "free")
 MAX_CROP_PERCENT = 95
+WALLPAPER_PRESETS: dict[str, tuple[str, int, int]] = {
+    "off": ("关闭", 0, 0),
+    "desktop_16_9": ("普通屏 16:9", 16, 9),
+    "desktop_16_10": ("办公屏 16:10", 16, 10),
+    "ultrawide_21_9": ("带鱼屏 21:9", 21, 9),
+    "superwide_32_9": ("超级带鱼 32:9", 32, 9),
+    "phone_9_16": ("手机竖屏 9:16", 9, 16),
+    "phone_19_5_9": ("全面屏 19.5:9", 19.5, 9),
+    "phone_20_9": ("全面屏 20:9", 20, 9),
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -28,6 +39,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--gap", type=int, default=20, help="图片之间的间距，默认 20")
     parser.add_argument("--padding", type=int, default=20, help="画布四周留白，默认 20")
     parser.add_argument("--columns", type=int, default=3, help="flow/grid 模式列数，默认 3")
+    parser.add_argument("--wallpaper", choices=list(WALLPAPER_PRESETS.keys()), default="off", help="壁纸比例预设")
     parser.add_argument("--bg", default="#ffffff", help="背景颜色")
     parser.add_argument("--quality", type=int, default=95, help="JPG/WebP 输出质量")
     parser.add_argument("--mode", choices=LAYOUT_MODES, default="horizontal", help="拼接模式")
@@ -77,6 +89,54 @@ def clamp_crop_pair(start_value: int, end_value: int) -> tuple[int, int]:
         else:
             end_value = MAX_CROP_PERCENT - 1 - start_value
     return max(start_value, 0), max(end_value, 0)
+
+
+def get_wallpaper_ratio(preset_key: str) -> tuple[float, float] | None:
+    preset = WALLPAPER_PRESETS.get(preset_key)
+    if not preset:
+        return None
+    _, width_ratio, height_ratio = preset
+    if width_ratio <= 0 or height_ratio <= 0:
+        return None
+    return float(width_ratio), float(height_ratio)
+
+
+def get_primary_screen_size() -> tuple[int, int] | None:
+    try:
+        user32 = ctypes.windll.user32
+        width = int(user32.GetSystemMetrics(0))
+        height = int(user32.GetSystemMetrics(1))
+        if width > 0 and height > 0:
+            return width, height
+    except Exception:
+        return None
+    return None
+
+
+def recommend_wallpaper_preset(screen_width: int, screen_height: int) -> str:
+    screen_ratio = screen_width / max(screen_height, 1)
+    best_key = "off"
+    best_score = None
+    for preset_key, (_, width_ratio, height_ratio) in WALLPAPER_PRESETS.items():
+        if preset_key == "off":
+            continue
+        preset_ratio = float(width_ratio) / float(height_ratio)
+        score = abs(screen_ratio - preset_ratio)
+        if best_score is None or score < best_score:
+            best_score = score
+            best_key = preset_key
+    return best_key
+
+
+def set_desktop_wallpaper(image_path: Path) -> None:
+    absolute_path = str(image_path.expanduser().resolve())
+    user32 = ctypes.windll.user32
+    SPI_SETDESKWALLPAPER = 20
+    SPIF_UPDATEINIFILE = 0x01
+    SPIF_SENDCHANGE = 0x02
+    result = user32.SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, absolute_path, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE)
+    if not result:
+        raise OSError("设置桌面壁纸失败")
 
 
 @dataclass
@@ -158,6 +218,7 @@ class StitchProject:
         self.target_height = 0
         self.target_width = 0
         self.columns = 3
+        self.wallpaper_preset = "off"
 
     def add_images(self, image_paths: Iterable[Path]) -> None:
         for path in image_paths:
@@ -339,14 +400,53 @@ class StitchProject:
         if not self.items:
             return [], (800, 600)
         if self.mode == "horizontal":
-            return self._layout_horizontal()
-        if self.mode == "vertical":
-            return self._layout_vertical()
-        if self.mode == "flow":
-            return self._layout_flow()
-        if self.mode == "grid":
-            return self._layout_grid()
-        return self._layout_free()
+            placements, size = self._layout_horizontal()
+        elif self.mode == "vertical":
+            placements, size = self._layout_vertical()
+        elif self.mode == "flow":
+            placements, size = self._layout_flow()
+        elif self.mode == "grid":
+            placements, size = self._layout_grid()
+        else:
+            placements, size = self._layout_free()
+        return self.apply_wallpaper_frame(placements, size)
+
+    def apply_wallpaper_frame(
+        self,
+        placements: list[dict[str, int | ImageItem]],
+        size: tuple[int, int],
+    ) -> tuple[list[dict[str, int | ImageItem]], tuple[int, int]]:
+        ratio = get_wallpaper_ratio(self.wallpaper_preset)
+        if ratio is None:
+            return placements, size
+
+        width_ratio, height_ratio = ratio
+        canvas_width, canvas_height = size
+        target_ratio = width_ratio / height_ratio
+        content_ratio = canvas_width / max(canvas_height, 1)
+        framed_width = canvas_width
+        framed_height = canvas_height
+
+        if content_ratio > target_ratio:
+            framed_height = max(canvas_height, round(canvas_width / target_ratio))
+        else:
+            framed_width = max(canvas_width, round(canvas_height * target_ratio))
+
+        offset_x = (framed_width - canvas_width) // 2
+        offset_y = (framed_height - canvas_height) // 2
+        if offset_x == 0 and offset_y == 0:
+            return placements, size
+
+        framed = []
+        for placement in placements:
+            framed.append(
+                {
+                    **placement,
+                    "x": int(placement["x"]) + offset_x,
+                    "y": int(placement["y"]) + offset_y,
+                }
+            )
+        return framed, (framed_width, framed_height)
 
     def export(self, output_path: Path, quality: int = 95) -> Path:
         placements, (canvas_width, canvas_height) = self.get_layout()
@@ -379,6 +479,7 @@ class StitchProject:
             "target_height": self.target_height,
             "target_width": self.target_width,
             "columns": self.columns,
+            "wallpaper_preset": self.wallpaper_preset,
             "items": [item.to_dict(base_dir=base_dir) for item in self.items],
         }
 
@@ -392,6 +493,7 @@ class StitchProject:
         project.target_height = max(int(data.get("target_height", 0)), 0)
         project.target_width = max(int(data.get("target_width", 0)), 0)
         project.columns = max(int(data.get("columns", 3)), 1)
+        project.wallpaper_preset = str(data.get("wallpaper_preset", "off"))
 
         raw_items = data.get("items", [])
         if not isinstance(raw_items, list):
@@ -446,6 +548,7 @@ def run_cli(args: argparse.Namespace) -> int:
     project.target_height = max(args.height, 0)
     project.target_width = max(args.width, 0)
     project.columns = max(args.columns, 1)
+    project.wallpaper_preset = args.wallpaper
     project.add_images(image_paths)
 
     output_path = Path(args.output or "stitched_output.jpg").expanduser().resolve()
@@ -469,6 +572,7 @@ class StitcherApp:
         self.target_height_var = tk.IntVar(value=self.project.target_height)
         self.target_width_var = tk.IntVar(value=self.project.target_width)
         self.columns_var = tk.IntVar(value=self.project.columns)
+        self.wallpaper_var = tk.StringVar(value=self.project.wallpaper_preset)
         self.scale_var = tk.IntVar(value=100)
         self.flow_span_var = tk.IntVar(value=0)
         self.flow_span_preset_var = tk.StringVar(value="auto")
@@ -490,6 +594,11 @@ class StitcherApp:
         self.canvas_offset_y = 0
         self.render_cache: list[dict[str, int | float]] = []
         self.project_file_path: Path | None = None
+        self.last_output_path: Path | None = None
+        self.screen_size = get_primary_screen_size()
+        self.recommended_wallpaper = (
+            recommend_wallpaper_preset(*self.screen_size) if self.screen_size is not None else "off"
+        )
         self.ui_ready = False
 
         self._build_ui()
@@ -541,8 +650,29 @@ class StitcherApp:
         ttk.Label(controls, text="列数").grid(row=6, column=0, sticky="w")
         ttk.Spinbox(controls, from_=1, to=9, textvariable=self.columns_var, width=10, command=self.on_global_change).grid(row=6, column=1, sticky="ew", pady=2)
 
+        ttk.Label(controls, text="壁纸模式").grid(row=7, column=0, sticky="w")
+        wallpaper_values = [f"{label} ({key})" for key, (label, _, _) in WALLPAPER_PRESETS.items()]
+        self.wallpaper_combo = ttk.Combobox(controls, state="readonly", values=wallpaper_values)
+        self.wallpaper_combo.grid(row=7, column=1, sticky="ew", pady=2)
+        self.wallpaper_combo.bind("<<ComboboxSelected>>", self.on_wallpaper_select)
+        self.wallpaper_combo.set(self._wallpaper_display_value(self.wallpaper_var.get()))
+
+        device_frame = ttk.Frame(controls)
+        device_frame.grid(row=8, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self.screen_info_var = tk.StringVar(value="当前屏幕: 未检测到")
+        self.wallpaper_suggestion_var = tk.StringVar(value="推荐壁纸模式: 关闭")
+        if self.screen_size is not None:
+            sw, sh = self.screen_size
+            self.screen_info_var.set(f"当前屏幕: {sw}x{sh} ({sw/sh:.3f})")
+            self.wallpaper_suggestion_var.set(
+                f"推荐壁纸模式: {WALLPAPER_PRESETS[self.recommended_wallpaper][0]}"
+            )
+        ttk.Label(device_frame, textvariable=self.screen_info_var, foreground="#4b5563").grid(row=0, column=0, sticky="w")
+        ttk.Label(device_frame, textvariable=self.wallpaper_suggestion_var, foreground="#4b5563").grid(row=1, column=0, sticky="w")
+        ttk.Button(device_frame, text="使用推荐", command=self.use_recommended_wallpaper).grid(row=0, column=1, rowspan=2, padx=(8, 0), sticky="e")
+
         hint_frame = ttk.Frame(controls)
-        hint_frame.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        hint_frame.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         ttk.Label(hint_frame, text="可把图片拖到桌面快捷方式或 bat 启动器上直接打开。", foreground="#4b5563").grid(row=0, column=0, sticky="w")
 
         actions = ttk.Frame(sidebar, padding=(0, 10, 0, 10))
@@ -555,6 +685,7 @@ class StitcherApp:
         ttk.Button(actions, text="加载项目", command=self.load_project).grid(row=1, column=1, sticky="ew", pady=(6, 0))
         ttk.Button(actions, text="自动排布", command=self.auto_arrange_free).grid(row=2, column=0, sticky="ew", padx=(0, 6), pady=(6, 0))
         ttk.Button(actions, text="重置裁剪", command=self.reset_crop_for_selected).grid(row=2, column=1, sticky="ew", pady=(6, 0))
+        ttk.Button(actions, text="设为桌面壁纸", command=self.export_and_set_wallpaper).grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
 
         list_frame = ttk.LabelFrame(sidebar, text="图片列表", padding=8)
         list_frame.grid(row=2, column=0, sticky="nsew")
@@ -651,6 +782,7 @@ class StitcherApp:
         self.target_height_var.trace_add("write", lambda *_: self.on_global_change())
         self.target_width_var.trace_add("write", lambda *_: self.on_global_change())
         self.columns_var.trace_add("write", lambda *_: self.on_global_change())
+        self.wallpaper_var.trace_add("write", lambda *_: self.on_global_change())
         self.scale_var.trace_add("write", lambda *_: self.apply_scale_to_selected())
         self.flow_span_var.trace_add("write", lambda *_: self.apply_flow_span_to_selected())
         self.crop_left_var.trace_add("write", lambda *_: self.apply_crop_to_selected())
@@ -667,6 +799,23 @@ class StitcherApp:
         self.root.dnd_bind("<<Drop>>", self.on_drop_files)
         self.canvas.drop_target_register(DND_FILES)
         self.canvas.dnd_bind("<<Drop>>", self.on_drop_files)
+
+    def _wallpaper_display_value(self, preset_key: str) -> str:
+        label, _, _ = WALLPAPER_PRESETS.get(preset_key, WALLPAPER_PRESETS["off"])
+        return f"{label} ({preset_key})"
+
+    def on_wallpaper_select(self, event: tk.Event | None = None) -> None:
+        raw_value = self.wallpaper_combo.get()
+        if raw_value.endswith(")") and "(" in raw_value:
+            preset_key = raw_value.rsplit("(", 1)[1][:-1]
+            if preset_key in WALLPAPER_PRESETS:
+                self.wallpaper_var.set(preset_key)
+
+    def use_recommended_wallpaper(self) -> None:
+        if self.recommended_wallpaper not in WALLPAPER_PRESETS:
+            return
+        self.wallpaper_var.set(self.recommended_wallpaper)
+        self.wallpaper_combo.set(self._wallpaper_display_value(self.recommended_wallpaper))
 
     def add_images(self) -> None:
         file_paths = filedialog.askopenfilenames(
@@ -709,9 +858,31 @@ class StitcherApp:
         try:
             self.sync_project_state()
             result = self.project.export(Path(output_path).expanduser().resolve())
+            self.last_output_path = result
             messagebox.showinfo("导出完成", f"已生成:\n{result}")
         except Exception as exc:
             messagebox.showerror("导出失败", str(exc))
+
+    def export_and_set_wallpaper(self) -> None:
+        if not self.project.items:
+            messagebox.showwarning("没有图片", "请先添加图片。")
+            return
+        output_path = filedialog.asksaveasfilename(
+            title="导出并设为桌面壁纸",
+            defaultextension=".jpg",
+            initialfile="wallpaper_output.jpg",
+            filetypes=[("JPEG 图片", "*.jpg"), ("PNG 图片", "*.png"), ("WebP 图片", "*.webp")],
+        )
+        if not output_path:
+            return
+        try:
+            self.sync_project_state()
+            result = self.project.export(Path(output_path).expanduser().resolve())
+            self.last_output_path = result
+            set_desktop_wallpaper(result)
+            messagebox.showinfo("设置成功", f"已导出并设为桌面壁纸:\n{result}")
+        except Exception as exc:
+            messagebox.showerror("设置壁纸失败", str(exc))
 
     def save_project(self) -> None:
         self.sync_project_state()
@@ -754,6 +925,8 @@ class StitcherApp:
             self.target_height_var.set(self.project.target_height)
             self.target_width_var.set(self.project.target_width)
             self.columns_var.set(self.project.columns)
+            self.wallpaper_var.set(self.project.wallpaper_preset)
+            self.wallpaper_combo.set(self._wallpaper_display_value(self.project.wallpaper_preset))
             self.root.title(f"图片拼接工具 - {self.project_file_path.name}")
             self.refresh_all(select_index=0 if self.project.items else None)
         except Exception as exc:
@@ -906,6 +1079,7 @@ class StitcherApp:
         self.project.target_height = max(self.target_height_var.get(), 0)
         self.project.target_width = max(self.target_width_var.get(), 0)
         self.project.columns = max(self.columns_var.get(), 1)
+        self.project.wallpaper_preset = self.wallpaper_var.get()
 
     def refresh_all(self, select_index: int | None = None) -> None:
         self.sync_project_state()
